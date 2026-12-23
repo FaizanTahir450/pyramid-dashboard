@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:">
+<title>Pyramid Dashboard</title>
+<style>
+  :root { --navy:#14285a; --line:#3d7f93; --red:#d0121b; --green:#0d7a3e; --bg:#f4f7fa; --card:#fff; --muted:#667085; --amber:#fff4d6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--navy); font:15px/1.45 "Segoe UI", system-ui, -apple-system, Arial, sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:12px 16px; background:var(--navy); color:#fff; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  header small { opacity:.8; }
+  main { max-width:1200px; margin:0 auto; padding:16px; }
+  button { font:inherit; font-weight:600; border:1px solid var(--line); background:#fff; color:var(--navy); border-radius:6px; padding:7px 12px; cursor:pointer; }
+  button.primary { background:var(--navy); color:#fff; border-color:var(--navy); }
+  button.go { background:var(--green); color:#fff; border-color:var(--green); }
+  button.danger { color:var(--red); border-color:var(--red); }
+  button.small { padding:2px 8px; font-size:12px; }
+  button:disabled { opacity:.5; cursor:default; }
+  header button { background:transparent; color:#fff; border-color:#ffffff80; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px; }
+  .tab { border-radius:6px 6px 0 0; border-bottom-width:3px; }
+  .tab.active { background:var(--navy); color:#fff; border-color:var(--navy); }
+  .tab.closed { opacity:.6; }
+  .tab .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--green); margin-left:6px; }
+  .tab .dot.stop { background:var(--red); }
+  .card { background:var(--card); border:1px solid #d5dde5; border-radius:8px; padding:16px; margin-bottom:14px; }
+  .card h2 { margin:0 0 10px; font-size:17px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; }
+  .stat { border:1px solid #d5dde5; border-radius:6px; padding:8px 10px; background:#fff; }
+  .stat b { display:block; font-size:18px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .scroll { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; min-width:900px; background:#fff; }
+  th, td { border:1.5px solid var(--line); padding:12px 8px; text-align:center; white-space:nowrap; }
+  th { font-style:italic; font-weight:600; font-size:15px; }
+  td { font-weight:700; }
+  td.rps { color:var(--red); font-style:italic; }
+  td.pos { color:var(--green); } td.neg { color:var(--red); }
+  td.open { font-weight:400; font-style:italic; color:var(--muted); }
+  tfoot td { background:#eef3f7; }
+  .signal { border:2px solid var(--green); background:#eaf7ef; }
+  .stophit { border:2px solid var(--red); background:#fdecec; }
+  .wait { background:var(--amber); border-color:#e6c766; }
+  .form { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end; }
+  label { display:block; font-size:12px; color:var(--muted); font-weight:600; }
+  input { width:100%; font:inherit; padding:7px 8px; border:1px solid #b8c4cf; border-radius:6px; margin-top:3px; color:var(--navy); }
+  .calc { display:flex; gap:18px; flex-wrap:wrap; margin:12px 0; font-size:15px; }
+  .calc b { font-size:20px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .err { color:var(--red); font-weight:600; }
+  #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--navy); color:#fff; padding:9px 16px; border-radius:6px; display:none; max-width:90vw; }
+  #toast.bad { background:var(--red); }
+  dialog { border:1px solid var(--line); border-radius:8px; padding:18px; max-width:420px; width:92vw; color:var(--navy); }
+  code { background:#eef3f7; padding:1px 5px; border-radius:4px; }
+  ol { padding-left:20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pyramid Dashboard <small id="sub"></small></h1>
+  <button id="reload" hidden>Reload prices</button>
+  <button id="logout" hidden>Disconnect</button>
+</header>
+<main id="app"></main>
+<dialog id="dlg"></dialog>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const DEFAULT_REPO = "FaizanTahir450/pyramid-data";
+const LS = { token: "pyr_token", repo: "pyr_repo", tab: "pyr_tab" };
+const $ = (s, el = document) => el.querySelector(s);
+const app = $("#app"), dlg = $("#dlg");
+
+let data = { version: 1, stocks: [] }, dataSha = null, market = { symbols: {} };
+let activeTab = null, busy = false;
+
+/* ── helpers ─────────────────────────────────────────── */
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+const px = v => v == null ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const rs = v => v == null ? "–" : (v < 0 ? "−" : "") + "Rs " + Math.abs(Math.round(v)).toLocaleString("en-US");
+const pct = v => v == null ? "–" : (v * 100).toFixed(1) + "%";
+const dmy = iso => { if (!iso) return "–"; const [y, m, d] = iso.slice(0, 10).split("-"); return `${d}/${m}/${y}`; };
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+             set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
+function toast(msg, bad) { const t = $("#toast"); t.textContent = msg; t.className = bad ? "bad" : ""; t.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = "none", bad ? 7000 : 2500); }
+
+/* ── position arithmetic (check.py in the data repo mirrors this) ── */
+const qtyFor = (risk, entry, stop) => (risk > 0 && entry > stop) ? Math.max(1, Math.round(risk / (entry - stop))) : null;
+const openTrades = s => s.trades.filter(t => t.exitPrice == null);
+const isOpen = s => openTrades(s).length > 0;
+const lastTrade = s => s.trades[s.trades.length - 1];
+const currentStop = s => lastTrade(s).stop;          // every open trade shares the newest stop
+const mkt = s => (market.symbols || {})[s.symbol] || null;
+function addSignal(s) {
+  const m = mkt(s); if (!isOpen(s) || !m || m.error || m.sma21 == null) return false;
+  return m.sma21 >= lastTrade(s).entry && m.close > lastTrade(s).entry;
+}
+const stopHit = s => { const m = mkt(s); return !!(isOpen(s) && m && !m.error && m.close <= currentStop(s)); };
+
+/* ── GitHub storage ──────────────────────────────────── */
+const repo = () => ls.get(LS.repo) || DEFAULT_REPO;
+async function gh(path, opts = {}) {
+  const r = await fetch(`https://api.github.com/repos/${repo()}/contents/${path}`, {
+    cache: "no-store", ...opts,
+    headers: { Authorization: "Bearer " + ls.get(LS.token), Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(opts.headers || {}) },
+  });
+  if (r.status === 404 && !opts.method) return null;
+  if (!r.ok) { const e = new Error(r.status === 401 ? "GitHub rejected the token (expired or wrong)." : r.status === 409 || r.status === 422 ? "The data changed somewhere else — reloading." : r.status === 403 || r.status === 404 ? "The token cannot write to this repository (needs Contents: Read and write)." : `GitHub error ${r.status}`); e.status = r.status; throw e; }
+  return r.json();
+}
+const b64dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, "")), c => c.charCodeAt(0)));
+const b64enc = s => { let o = ""; new TextEncoder().encode(s).forEach(b => o += String.fromCharCode(b)); return btoa(o); };
+
+async function loadAll() {
+  const d = await gh("data.json");
+  if (d) { data = JSON.parse(b64dec(d.content)); dataSha = d.sha; } else { data = { version: 1, stocks: [] }; dataSha = null; }
+  data.stocks = data.stocks || [];
+  await loadMarket();
+}
+async function loadMarket() {
+  try { const m = await gh("market.json"); market = m ? JSON.parse(b64dec(m.content)) : { symbols: {} }; } catch { market = { symbols: {} }; }
+}
+async function save(message) {
+  if (busy) return false;
+  busy = true;
+  try {
+    const body = { message, content: b64enc(JSON.stringify(data, null, 2) + "\n") };
+    if (dataSha) body.sha = dataSha;
+    const r = await gh("data.json", { method: "PUT", body: JSON.stringify(body) });
+    dataSha = r.content.sha;
+    toast("Saved");
+    return true;
+  } catch (e) {
+    toast(e.message, true);
+    if (e.status === 409 || e.status === 422) { try { await loadAll(); } catch {} }
+    return false;
+  } finally { busy = false; render(); }
+}
+
+/* ── screens ─────────────────────────────────────────── */
+function renderSetup(error) {
+  $("#reload").hidden = $("#logout").hidden = true; $("#sub").textContent = "";
+  app.innerHTML = `
+  <div class="card" style="max-width:640px;margin:30px auto">
+    <h2>Connect your private data</h2>
+    <p>Your trades live in your private GitHub repo <code>${esc(repo())}</code>. Paste an access token for it once; it stays in this browser only.</p>
+    ${error ? `<p class="err">${esc(error)}</p>` : ""}
+    <form id="setup" class="form" style="grid-template-columns:1fr">
+      <div><label>Data repository</label><input name="repo" value="${esc(repo())}" required></div>
+      <div><label>GitHub access token</label><input name="token" type="password" autocomplete="off" placeholder="github_pat_…" required></div>
+      <div><button class="primary">Connect</button></div>
+    </form>
+    <p class="muted" style="margin-top:14px">Token: GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token → Repository access “Only select repositories” → <b>pyramid-data</b> → Permissions → Contents: <b>Read and write</b>.</p>
+  </div>`;
+  $("#setup").onsubmit = async ev => {
+    ev.preventDefault();
+    const f = new FormData(ev.target);
+    ls.set(LS.repo, String(f.get("repo")).trim().replace(/^https:\/\/github\.com\//, "").replace(/\/$/, ""));
+    ls.set(LS.token, String(f.get("token")).trim());
+    start();
+  };
+}
+
+function tabsHtml() {
+  return `<div class="tabs">` + data.stocks.map(s =>
+    `<button class="tab ${s.id === activeTab ? "active" : ""} ${isOpen(s) ? "" : "closed"}" data-act="tab" data-id="${esc(s.id)}">${esc(s.symbol)}${isOpen(s) ? "" : " ✓"}${stopHit(s) ? '<span class="dot stop" title="Stop hit"></span>' : addSignal(s) ? '<span class="dot" title="Add signal"></span>' : ""}</button>`).join("") +
+    `<button class="tab ${activeTab === "new" ? "active" : ""}" data-act="tab" data-id="new">+ New stock</button></div>`;
+}
+
+function newStockHtml() {
+  return `<div class="card">
+    <h2>New stock — first entry</h2>
+    <form id="newForm">
+      <div class="form">
+        <div><label>PSX symbol</label><input name="symbol" placeholder="OGDC" required style="text-transform:uppercase"></div>
+        <div><label>Risk per trade (Rs)</label><input name="risk" type="number" step="any" min="1" placeholder="10000" required></div>
+        <div><label>Entry date</label><input name="date" type="date" value="${today()}" required></div>
+        <div><label>Entry price</label><input name="entry" type="number" step="any" min="0" required></div>
+        <div><label>Stop loss</label><input name="stop" type="number" step="any" min="0" required></div>
+        <div><label>Qty bought (blank = calculated)</label><input name="qty" type="number" step="1" min="1"></div>
+      </div>
+      <div class="calc" id="newCalc"></div>
+      <button class="primary">Create stock</button>
+      <p class="muted">The risk per trade you type here is used for every later entry of this stock.</p>
+    </form></div>`;
+}
+
+function rowHtml(s, t, i) {
+  const m = mkt(s), rps = t.entry - t.stop, open = t.exitPrice == null;
+  const ref = open ? (m && !m.error ? m.close : null) : t.exitPrice;
+  const pl = ref == null ? null : t.qty * (ref - t.entry), plp = ref == null ? null : (ref - t.entry) / t.entry;
+  const cls = open ? "open" : pl >= 0 ? "pos" : "neg";
+  return `<tr>
+    <td>${dmy(t.date)}</td><td>${px(t.entry)}</td><td>${px(t.stop)}</td><td class="rps">${px(rps)}</td>
+    <td>${Math.round(s.risk).toLocaleString("en-US")}</td><td>${t.qty}</td>
+    <td>${open ? "" : px(t.exitPrice)}</td><td>${open ? "" : dmy(t.exitDate)}</td>
+    <td class="${cls}">${pl == null ? "" : rs(pl)}</td><td class="${cls}">${plp == null ? "" : pct(plp)}</td>
+    <td style="border:none;text-align:left">
+      ${open ? `<button class="small" data-act="exit" data-i="${i}">Exit</button>` : `<button class="small" data-act="reopen" data-i="${i}">Undo exit</button>`}
+      ${i === s.trades.length - 1 ? `<button class="small danger" data-act="delrow" data-i="${i}">Delete</button>` : ""}
+    </td></tr>`;
+}
+
+function stockHtml(s) {
+  const m = mkt(s), ok = m && !m.error, open = isOpen(s), last = lastTrade(s), ot = openTrades(s);
+  const openQty = ot.reduce((a, t) => a + t.qty, 0), cost = ot.reduce((a, t) => a + t.qty * t.entry, 0);
+  const realised = s.trades.filter(t => t.exitPrice != null).reduce((a, t) => a + t.qty * (t.exitPrice - t.entry), 0);
+  const unreal = ok && open ? ot.reduce((a, t) => a + t.qty * (m.close - t.entry), 0) : null;
+  const atStop = open ? ot.reduce((a, t) => a + t.qty * (currentStop(s) - t.entry), 0) : null;
+  const stat = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+
+  let html = `<div class="card"><h2>${esc(s.symbol)} ${open ? "" : '<span class="muted">— position closed</span>'}</h2><div class="stats">
+    ${stat(rs(s.risk), "Risk per trade")}
+    ${open ? stat(px(currentStop(s)), "Stop loss — all open trades") : ""}
+    ${open ? stat(openQty.toLocaleString("en-US"), "Open quantity · avg " + px(cost / openQty)) : ""}
+    ${stat(ok ? px(m.close) : "–", ok ? "Last close · " + dmy(m.date) : "Last close")}
+    ${stat(ok && m.sma21 != null ? px(m.sma21) : "–", "21-week SMA" + (ok && m.week ? " · week of " + dmy(m.week) : ""))}
+    ${open ? stat(rs(unreal), "Open P&L at last close") : ""}
+    ${open ? stat(rs(atStop), "Result if stop is hit now") : ""}
+    ${stat(rs(realised), "Realised P&L")}
+  </div>
+  ${!m ? `<p class="muted">Prices for ${esc(s.symbol)} arrive about a minute after saving — press “Reload prices”.</p>` : m.error ? `<p class="err">${esc(s.symbol)}: ${esc(m.error)}</p>` : ""}
+  </div>`;
+
+  if (open) html += nextHtml(s, m, ok, last);
+
+  html += `<div class="card"><div class="scroll"><table>
+    <thead><tr><th>Entry<br>Date</th><th>Entry</th><th>Stop<br>Loss</th><th>Risk<br>Per Share</th><th>Risk<br>Per Trade</th><th>Qty</th><th>Exit<br>Price</th><th>Exit<br>Date</th><th>P&amp;L<br>Amount</th><th>P&amp;L<br>%</th><th style="border:none"></th></tr></thead>
+    <tbody>${s.trades.map((t, i) => rowHtml(s, t, i)).join("")}</tbody>
+    <tfoot><tr><td colspan="5">Total</td><td>${s.trades.reduce((a, t) => a + t.qty, 0)}</td><td colspan="2"></td>
+      <td class="${realised + (unreal || 0) >= 0 ? "pos" : "neg"}">${rs(realised + (unreal || 0))}</td><td></td><td style="border:none;background:none"></td></tr></tfoot>
+  </table></div>
+  <p class="muted">Stop Loss column = the stop set when that entry was taken. After each new entry the stop of <b>all</b> open trades is the previous entry price (shown at the top). Grey italic P&amp;L = still open, valued at the last close.</p>
+  <div class="row">
+    ${open ? `<button data-act="exitall">Exit all open trades</button>` : ""}
+    <button class="danger" data-act="delstock">Delete this stock</button>
+  </div></div>`;
+  return html;
+}
+
+function nextHtml(s, m, ok, last) {
+  const n = s.trades.length + 1, sig = addSignal(s), hit = stopHit(s);
+  let head, cls = "wait";
+  if (hit) { cls = "stophit"; head = `<b>STOP HIT</b> — last close ${px(m.close)} is at or below the stop ${px(currentStop(s))}. Sell and record the exit below (“Exit all open trades”).`; }
+  else if (sig) { cls = "signal"; head = `<b>ADD SIGNAL — take entry #${n}.</b> The 21-week SMA (${px(m.sma21)}) has reached your last entry price (${px(last.entry)}).`; }
+  else if (ok && m.sma21 != null && m.sma21 >= last.entry) head = `21-week SMA (${px(m.sma21)}) has reached the last entry (${px(last.entry)}), but the price (${px(m.close)}) is not above it — no add yet.`;
+  else if (ok && m.sma21 != null) head = `Waiting for entry #${n}: 21-week SMA is <b>${px(m.sma21)}</b>, it must reach the last entry price <b>${px(last.entry)}</b> (${pct((last.entry - m.sma21) / m.sma21)} to go). You get an email when it does.`;
+  else head = `Waiting for entry #${n}: alert fires when the 21-week SMA reaches the last entry price ${px(last.entry)}.` + (ok ? " (Fewer than 21 weeks of price history so far.)" : "");
+  return `<div class="card ${cls}">
+    <div>${head}</div>
+    <form id="addForm" style="margin-top:12px" ${hit ? "hidden" : ""}>
+      <div class="form">
+        <div><label>Buy date</label><input name="date" type="date" value="${today()}" required></div>
+        <div><label>Buy price (type your real price)</label><input name="entry" type="number" step="any" min="0" value="${ok && m.close > last.entry ? m.close : ""}" required></div>
+        <div><label>New stop loss (= last entry)</label><input name="stop" type="number" step="any" value="${last.entry}" required></div>
+        <div><label>Qty bought (blank = calculated)</label><input name="qty" type="number" step="1" min="1"></div>
+      </div>
+      <div class="calc" id="addCalc"></div>
+      <button class="${sig ? "go" : ""}">I have bought — add entry #${n}</button>
+      <span class="muted">&nbsp;Adds the row and moves the stop of every open trade to the new stop.</span>
+    </form></div>`;
+}
+
+function calcLine(form, risk, target) {
+  const f = new FormData(form), entry = num(f.get("entry")), stop = num(f.get("stop")), r = risk ?? num(f.get("risk"));
+  const q = entry != null && stop != null && r != null ? qtyFor(r, entry, stop) : null;
+  const own = num(f.get("qty"));
+  target.innerHTML = entry == null || stop == null || r == null ? `<span class="muted">Fill the prices to see the quantity.</span>`
+    : entry <= stop ? `<span class="err">Entry price must be above the stop loss.</span>`
+    : `<span>Risk per share <b style="color:var(--red)">${px(entry - stop)}</b></span>
+       <span>Quantity to buy <b>${q}</b></span>
+       <span>Money needed <b>${rs((own || q) * entry)}</b></span>
+       <span>Loss if stopped <b>${rs(-(own || q) * (entry - stop))}</b></span>`;
+  return { entry, stop, risk: r, qty: own ? Math.round(own) : q, date: f.get("date") };
+}
+
+function render() {
+  if (!ls.get(LS.token)) return renderSetup();
+  $("#reload").hidden = $("#logout").hidden = false;
+  $("#sub").textContent = market.updated ? "· prices updated " + dmy(market.updated) + " " + market.updated.slice(11, 16) + " PKT" : "";
+  if (activeTab !== "new" && !data.stocks.some(s => s.id === activeTab)) activeTab = data.stocks.length ? data.stocks[0].id : "new";
+  ls.set(LS.tab, activeTab);
+  const s = data.stocks.find(x => x.id === activeTab);
+  app.innerHTML = tabsHtml() + (s ? stockHtml(s) : newStockHtml());
+  const nf = $("#newForm"), af = $("#addForm");
+  if (nf) { const up = () => calcLine(nf, null, $("#newCalc")); nf.oninput = up; up(); nf.onsubmit = submitNew; }
+  if (af) { const up = () => calcLine(af, s.risk, $("#addCalc")); af.oninput = up; up(); af.onsubmit = ev => submitAdd(ev, s); }
+}
+
+/* ── actions ─────────────────────────────────────────── */
+async function submitNew(ev) {
+  ev.preventDefault();
+  const v = calcLine(ev.target, null, $("#newCalc"));
+  const symbol = String(new FormData(ev.target).get("symbol")).trim().toUpperCase();
+  if (!symbol || !v.qty || !(v.entry > v.stop)) return toast("Check symbol, entry and stop loss.", true);
+  const id = "s" + Date.now().toString(36);
+  data.stocks.push({ id, symbol, risk: v.risk, created: today(), trades: [{ date: v.date, entry: v.entry, stop: v.stop, qty: v.qty, exitPrice: null, exitDate: null }] });
+  activeTab = id;
+  await save(`${symbol}: first entry`);
+}
+async function submitAdd(ev, s) {
+  ev.preventDefault();
+  const v = calcLine(ev.target, s.risk, $("#addCalc"));
+  if (!v.qty || !(v.entry > v.stop)) return toast("Buy price must be above the new stop loss.", true);
+  s.trades.push({ date: v.date, entry: v.entry, stop: v.stop, qty: v.qty, exitPrice: null, exitDate: null });
+  await save(`${s.symbol}: entry #${s.trades.length}`);
+}
+function askExit(title, onOk) {
+  const s = data.stocks.find(x => x.id === activeTab), m = mkt(s);
+  dlg.innerHTML = `<form method="dialog"><h2 style="margin-top:0">${esc(title)}</h2>
+    <div class="form"><div><label>Exit price</label><input name="price" type="number" step="any" min="0" value="${m && !m.error ? m.close : ""}" required></div>
+    <div><label>Exit date</label><input name="date" type="date" value="${today()}" required></div></div>
+    <div class="row"><button class="primary" value="ok">Save exit</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
+  dlg.onclose = () => { if (dlg.returnValue !== "ok") return; const f = new FormData($("form", dlg)), p = num(f.get("price")); if (p != null) onOk(p, f.get("date")); };
+  dlg.returnValue = ""; dlg.showModal();
+}
+app.addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-act]"); if (!b || busy) return;
+  const act = b.dataset.act, s = data.stocks.find(x => x.id === activeTab), i = +b.dataset.i;
+  if (act === "tab") { activeTab = b.dataset.id; return render(); }
+  if (!s) return;
+  if (act === "exit") askExit(`${s.symbol}: exit entry #${i + 1}`, (p, d) => { s.trades[i].exitPrice = p; s.trades[i].exitDate = d; save(`${s.symbol}: exit entry #${i + 1}`); });
+  if (act === "exitall") askExit(`${s.symbol}: exit all open trades`, (p, d) => { openTrades(s).forEach(t => { t.exitPrice = p; t.exitDate = d; }); save(`${s.symbol}: exit all`); });
+  if (act === "reopen") { s.trades[i].exitPrice = s.trades[i].exitDate = null; await save(`${s.symbol}: undo exit`); }
+  if (act === "delrow" && confirm(`Delete entry #${i + 1} of ${s.symbol}? The stop goes back to what it was before this entry.`)) {
+    s.trades.splice(i, 1);
+    if (!s.trades.length) data.stocks = data.stocks.filter(x => x !== s);
+    await save(`${s.symbol}: delete entry #${i + 1}`);
+  }
+  if (act === "delstock" && confirm(`Delete ${s.symbol} and all its entries?`)) { data.stocks = data.stocks.filter(x => x !== s); await save(`${s.symbol}: delete`); }
+});
+$("#reload").onclick = async () => { try { await loadAll(); render(); toast("Reloaded"); } catch (e) { toast(e.message, true); } };
+$("#logout").onclick = () => { if (confirm("Remove the access token from this browser?")) { ls.set(LS.token, null); render(); } };
+
+async function start() {
+  if (!ls.get(LS.token)) return renderSetup();
+  app.innerHTML = `<p class="muted">Loading…</p>`;
+  try { await loadAll(); activeTab = ls.get(LS.tab); render(); }
+  catch (e) { if (e.status === 401 || e.status === 403 || e.status === 404) { ls.set(LS.token, null); renderSetup(e.message + " Check the token and the repository name."); } else app.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+start();
+</script>
+</body>
+</html>

@@ -222,7 +222,7 @@ function stockHtml(s) {
     ${open ? stat(px(currentStop(s)), "Stop loss — all open trades") : ""}
     ${open ? stat(openQty.toLocaleString("en-US"), "Open quantity · avg " + px(cost / openQty)) : ""}
     ${stat(ok ? px(m.close) : "–", ok ? "Last close · " + dmy(m.date) : "Last close")}
-    ${stat(ok && m.sma21 != null ? px(m.sma21) : "–", "21-week SMA" + (ok && m.week ? " · week of " + dmy(m.week) : ""))}
+    ${stat(ok && m.sma21 != null ? px(m.sma21) : "–", "21-week SMA · incl. this week")}
     ${open ? stat(rs(unreal), "Open P&L at last close") : ""}
     ${open ? stat(rs(atStop), "Result if stop is hit now") : ""}
     ${stat(rs(realised), "Realised P&L")}
